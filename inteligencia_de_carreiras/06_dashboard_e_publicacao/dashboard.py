@@ -436,29 +436,8 @@ def employment(package):
     k3.metric("Diferença de movimentos", count(diferenca), help="Admissões menos desligamentos nos arquivos MOV, somadas no período, sem os ajustes do saldo oficial.")
 
     st.subheader("Quanto pagam, por cargo")
-    if region_level:
-        kind_grp = "area" if (area == "Todas" and cargo == "Todos") else "cargo"
-        grp = table[table.geo.isin(state_geos) & table.periodo.astype(str).isin(months) & table.tipo.eq(kind_grp)]
-        if area != "Todas":
-            grp = grp[grp.area.eq(area)]
-        if cargo != "Todos":
-            grp = grp[grp.categoria.eq(cargo)]
-        grp = grp[grp.admissoes_validos.ge(MIN_N)]  # cada célula estado×mês precisa de amostra própria
-        por_cargo = grp.groupby("rotulo", as_index=False).agg(
-            lo=("admissoes_p50", "min"), hi=("admissoes_p50", "max"),
-            estados=("geo", "nunique"), meses=("periodo", "nunique"))
-        st.caption(f"Faixa da mediana por cargo entre os estados do {location} ({periodo_label}). Cada barra vai da menor à maior mediana estadual no período — os percentis não são somados entre estados nem entre meses.")
-        if por_cargo.empty:
-            st.info("Ainda não há dados suficientes para mostrar o salário por cargo nesta região.")
-        else:
-            base = alt.Chart(por_cargo).encode(y=category_axis("rotulo", alt.SortField("hi", order="descending")),
-                tooltip=[alt.Tooltip("rotulo:N", title="Cargo ou área"), alt.Tooltip("lo:Q", title="Menor mediana (R$)", format=",.0f"), alt.Tooltip("hi:Q", title="Maior mediana (R$)", format=",.0f"), alt.Tooltip("estados:Q", title="Estados com dado"), alt.Tooltip("meses:Q", title="Meses com dado")])
-            rule = base.mark_rule(strokeWidth=7, color=theme.FAIXA_PREENCHIMENTO).encode(x=alt.X("lo:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True)), x2="hi:Q")
-            point = base.mark_point(filled=True, color=theme.LARANJA, size=65).encode(x="hi:Q")
-            chart((rule + point).properties(height=alt.Step(34)))
-    else:
-        if not single:
-            st.caption(f"Faixa por cargo no mês de {mes_label(ate)}. Os percentis não podem ser somados entre meses, então mostramos o mês final do período.")
+    if not region_level and single:
+        # Estado específico em um único mês → distribuição real (p10–p90), reflete de=até.
         groups = caged_groups(package, geos_sel[0], ate, area, cargo)
         eligible = groups[groups.admissoes_validos.ge(MIN_N)].copy()
         if eligible.empty:
@@ -468,7 +447,32 @@ def employment(package):
             rule = base.mark_rule(strokeWidth=7, color=theme.FAIXA_PREENCHIMENTO).encode(x=alt.X("admissoes_p10:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True)), x2="admissoes_p90:Q")
             points = base.mark_point(filled=True, color=theme.LARANJA, size=65).encode(x="admissoes_p50:Q")
             chart((rule + points).properties(height=alt.Step(34)))
-        st.caption("A barra cobre os percentis 10 a 90 dos salários válidos. O ponto laranja é a mediana.")
+        st.caption(f"A barra cobre os percentis 10 a 90 dos salários válidos em {mes_label(ate)}. O ponto laranja é a mediana.")
+    else:
+        # Intervalo de meses e/ou vários estados → faixa das medianas (sem somar percentis).
+        cargo_geos = state_geos if region_level else geos_sel
+        kind_grp = "area" if (area == "Todas" and cargo == "Todos") else "cargo"
+        grp = table[table.geo.isin(cargo_geos) & table.periodo.astype(str).isin(months) & table.tipo.eq(kind_grp)]
+        if area != "Todas":
+            grp = grp[grp.area.eq(area)]
+        if cargo != "Todos":
+            grp = grp[grp.categoria.eq(cargo)]
+        grp = grp[grp.admissoes_validos.ge(MIN_N)]  # cada célula estado×mês precisa de amostra própria
+        por_cargo = grp.groupby("rotulo", as_index=False).agg(
+            lo=("admissoes_p50", "min"), hi=("admissoes_p50", "max"),
+            estados=("geo", "nunique"), meses=("periodo", "nunique"))
+        if region_level:
+            st.caption(f"Faixa da mediana por cargo entre os estados do {location} ({periodo_label}). Cada barra vai da menor à maior mediana estadual — os percentis não são somados entre estados nem entre meses.")
+        else:
+            st.caption(f"Faixa da mediana por cargo mês a mês em {location} ({periodo_label}). Cada barra vai do mês de menor ao de maior mediana — os percentis não são somados entre meses.")
+        if por_cargo.empty:
+            st.info("Ainda não há dados suficientes para mostrar o salário por cargo aqui.")
+        else:
+            base = alt.Chart(por_cargo).encode(y=category_axis("rotulo", alt.SortField("hi", order="descending")),
+                tooltip=[alt.Tooltip("rotulo:N", title="Cargo ou área"), alt.Tooltip("lo:Q", title="Menor mediana (R$)", format=",.0f"), alt.Tooltip("hi:Q", title="Maior mediana (R$)", format=",.0f"), alt.Tooltip("estados:Q", title="Estados com dado"), alt.Tooltip("meses:Q", title="Meses com dado")])
+            rule = base.mark_rule(strokeWidth=7, color=theme.FAIXA_PREENCHIMENTO).encode(x=alt.X("lo:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True)), x2="hi:Q")
+            point = base.mark_point(filled=True, color=theme.LARANJA, size=65).encode(x="hi:Q")
+            chart((rule + point).properties(height=alt.Step(34)))
 
     st.subheader("Contratações e saídas, mês a mês")
     movement = monthly.melt(id_vars=["mes"], value_vars=["admissoes", "desligamentos"], var_name="movimento", value_name="n")
