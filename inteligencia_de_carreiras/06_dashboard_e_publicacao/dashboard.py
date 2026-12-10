@@ -15,7 +15,7 @@ ROOT = AREA.parents[1]
 sys.path.insert(0, str(AREA))
 sys.path.insert(1, str(ROOT))
 from app import theme
-from dados import MIN_N, PackageError, caged_groups, caged_query, export_csv, geography, load_expansion, occupation, profile_query
+from dados import MIN_N, PackageError, caged_groups, caged_query, exact_period, export_csv, geography, load_expansion, occupation, profile_query, selected_months
 
 PUBLIC = AREA / "dados_ampliados"
 st.set_page_config(page_title="Radar de carreiras", page_icon=":material/radar:", layout="wide")
@@ -242,6 +242,10 @@ def clear_uf_regiao(prefix):
     st.session_state[prefix+"uf"] = st.session_state[prefix+"regiao"]
 
 
+def clear_cargo():
+    st.session_state["c_cargo"] = "Todos"
+
+
 def location_filters(package, prefix, default_region):
     c1, c2 = st.columns(2)
     regions = ["Pernambuco", "Nordeste", "Brasil"]
@@ -276,21 +280,6 @@ def employment(package):
                 unsafe_allow_html=True)
 
     catalog = package["metadata"]["catalogo"]
-    periods = package["metadata"]["periodos"]
-    # Só mostra períodos cujos meses existem de fato nos dados — padroniza a lista
-    # e evita opções vazias que "não filtram" (ex.: intervalos até 2026 sem dados).
-    disponiveis = set(package["emprego"]["periodo"].astype(str).unique())
-    periods = {k: v for k, v in periods.items()
-               if all(str(m) in disponiveis for m in v["meses"])} or periods
-    labels = {}
-    for key, value in periods.items():  # rótulos gerados dos meses reais (padroniza o campo período)
-        ms = [str(m) for m in value["meses"]]
-        if len(ms) == 1:
-            labels[key] = f"{_mes[ms[0][4:6]]}/{ms[0][:4]}"
-        else:
-            a, z = ms[0], ms[-1]
-            labels[key] = (f"{_mes[a[4:6]]}–{_mes[z[4:6]]}/{a[:4]}" if a[:4] == z[:4]
-                           else f"{_mes[a[4:6]]}/{a[:4]} a {_mes[z[4:6]]}/{z[:4]}")
     area_atual = st.session_state.get("c_area", "Todas")
     occupations = {v["categoria"]: v["rotulo"] for v in catalog if v["tipo"] == "cargo" and (area_atual == "Todas" or v["area"] == area_atual)}
 
@@ -328,7 +317,7 @@ def employment(package):
         de = m1.selectbox("de", _meses_emprego, format_func=mes_label, key="c_de", persist_state="session")
         ate = m2.selectbox("até", _meses_emprego, format_func=mes_label, key="c_ate", persist_state="session")
         areas = ["Todas", *[v["categoria"] for v in catalog if v["tipo"] == "area"]]
-        area = m3.selectbox("área", areas, key="c_area", persist_state="session")
+        area = m3.selectbox("área", areas, key="c_area", on_change=clear_cargo, persist_state="session")
         estados_regiao = sorted(todos_ufs) if region == "Brasil" else [u for u in REGIOES[region] if u in todos_ufs]
         uf_options = [region, *estados_regiao]  # a 1ª opção (nome da região) já significa "todos"
         if st.session_state.get("c_uf") not in uf_options:
@@ -336,9 +325,11 @@ def employment(package):
         uf = m4.selectbox("estado", uf_options, key="c_uf", persist_state="session")
         st.button("Limpar filtros", icon=":material/restart_alt:", key="reset_caged", on_click=reset, args=("c_",))
 
-    if de > ate:
-        de, ate = ate, de
-    months = [m for m in _meses_emprego if de <= m <= ate]
+    try:
+        months = selected_months(_meses_emprego, de, ate)
+    except ValueError as error:
+        st.warning(str(error))
+        return
     month_labels = [mes_label(m) for m in months]
     single = len(months) == 1
     periodo_label = mes_label(de) if single else f"{mes_label(de)} a {mes_label(ate)}"
@@ -352,10 +343,11 @@ def employment(package):
     else:  # Norte, Sul, Sudeste, Centro-Oeste não têm agregado pronto → soma os estados
         geos_sel, location = ["UF_" + u for u in estados_regiao], region
     aggregated = len(geos_sel) > 1
-    region_level = uf == region  # "todos os estados" da região (inclui Brasil e Nordeste)
+    region_level = uf == region
     state_geos = ["UF_" + u for u in estados_regiao]  # estados-membros, mesmo quando há agregado pronto
 
     kind, category = occupation(area, cargo)
+    period_key = exact_period(package, months)
     table = package["emprego"]
     sub = table[table.geo.isin(geos_sel) & table.tipo.eq(kind) & table.categoria.eq(category)
                 & table.periodo.astype(str).isin(months)].copy()
@@ -368,6 +360,7 @@ def employment(package):
 
     cargo_label = occupations[cargo] if cargo != "Todos" else "TI em geral"
     st.caption(f"{periodo_label} · {location} · {cargo_label}")
+    st.caption("Salários mensais a preços de março de 2025. Movimentações são eventos, não pessoas únicas ou vagas abertas.")
 
     # Contagens são aditivas: somam por mês (um ou vários estados).
     ordem = {mes_label(m): i for i, m in enumerate(months)}
@@ -378,12 +371,14 @@ def employment(package):
     desligamentos = int(monthly.desligamentos.sum())
     diferenca = admissoes - desligamentos
     valid = sub[sub.admissoes_p50.notna()]
-    row = sub.iloc[0] if (single and not aggregated) else None
+    exact_rows = (caged_query(package, geos_sel[0], period_key, kind, category)
+                  if period_key is not None and not aggregated else table.iloc[:0])
+    row = exact_rows.iloc[0] if len(exact_rows) == 1 else None
 
-    if single and not aggregated and row.admissoes_validos < MIN_N:
+    if row is not None and row.admissoes_validos < MIN_N:
         st.markdown(f"**Salário típico de entrada · {cargo_label} · {location}**")
         st.warning(f"Há poucos dados de salário aqui (menos de {MIN_N} contratações), então não mostramos o valor para não enganar. Experimente 'Todos os cargos' ou uma região maior.")
-    elif single and not aggregated:
+    elif row is not None:
         pct = max(6, min(94, (row.admissoes_p50 - row.admissoes_p10) / max(row.admissoes_p90 - row.admissoes_p10, 1) * 100))
         st.markdown(f'''<div class="answer-fig">
   <div>
@@ -398,18 +393,18 @@ def employment(package):
   </div>
 </div>''', unsafe_allow_html=True)
     elif valid.empty:
-        titulo = "mediana por estado" if aggregated else "mediana mês a mês"
+        titulo = "medianas mensais por estado" if aggregated else "mediana mês a mês"
         st.markdown(f"**Salário de entrada · {titulo} · {cargo_label} · {location}**")
         st.warning(f"Nenhum recorte desse período tem contratações suficientes (mínimo de {MIN_N}) para mostrar a mediana sem enganar. Experimente 'Todos os cargos' ou um estado específico.")
     else:
         lo, hi = float(valid.admissoes_p50.min()), float(valid.admissoes_p50.max())
         n_val = int(valid.admissoes_validos.sum())
         if aggregated:
-            titulo = "mediana por estado"
-            frase = (f"Entre os estados do {location} ({periodo_label}), a <b>mediana mensal por estado</b> do "
-                     f"salário de entrada variou de <b>{money(lo)}</b> a <b>{money(hi)}</b>. Como não dá para somar "
-                     f"percentis de estados diferentes, mostramos a faixa entre eles.")
-            rot_lo, rot_hi = "estado mais baixo", "estado mais alto"
+            titulo = "medianas mensais por estado"
+            frase = (f"Nas células estado × mês de {location} ({periodo_label}), a <b>mediana salarial de entrada</b> "
+                     f"variou de <b>{money(lo)}</b> a <b>{money(hi)}</b>. Esta faixa mostra variação "
+                     f"entre medianas mensais estaduais, não os percentis salariais da região.")
+            rot_lo, rot_hi = "menor mediana mensal", "maior mediana mensal"
             fonte = f"Fonte: Novo CAGED · {valid.geo.nunique()} estados com dado · n = {count(n_val)} contratações válidas"
         else:
             titulo = "mediana mês a mês"
@@ -434,11 +429,16 @@ def employment(package):
     k1.metric("Contratações", count(admissoes), help="Eventos de admissão somados no período, não pessoas únicas nem vagas abertas.")
     k2.metric("Saídas", count(desligamentos), help="Eventos de desligamento somados no período.")
     k3.metric("Diferença de movimentos", count(diferenca), help="Admissões menos desligamentos nos arquivos MOV, somadas no período, sem os ajustes do saldo oficial.")
+    if region == "Brasil" and region_level:
+        located = table[table.geo.isin(state_geos) & table.tipo.eq(kind)
+                        & table.categoria.eq(category) & table.periodo.astype(str).isin(months)]
+        without_uf = int(sub.n_eventos.sum() - located.n_eventos.sum())
+        if without_uf:
+            st.caption(f"O total Brasil inclui {count(without_uf)} movimentações sem UF identificada, que não entram nas regiões.")
 
     st.subheader("Quanto pagam, por cargo")
-    if not region_level and single:
-        # Estado específico em um único mês → distribuição real (p10–p90), reflete de=até.
-        groups = caged_groups(package, geos_sel[0], ate, area, cargo)
+    if period_key is not None and not aggregated:
+        groups = caged_groups(package, geos_sel[0], period_key, area, cargo)
         eligible = groups[groups.admissoes_validos.ge(MIN_N)].copy()
         if eligible.empty:
             st.info("Ainda não há dados suficientes para mostrar o salário por cargo aqui.")
@@ -447,7 +447,7 @@ def employment(package):
             rule = base.mark_rule(strokeWidth=7, color=theme.FAIXA_PREENCHIMENTO).encode(x=alt.X("admissoes_p10:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True)), x2="admissoes_p90:Q")
             points = base.mark_point(filled=True, color=theme.LARANJA, size=65).encode(x="admissoes_p50:Q")
             chart((rule + points).properties(height=alt.Step(34)))
-        st.caption(f"A barra cobre os percentis 10 a 90 dos salários válidos em {mes_label(ate)}. O ponto laranja é a mediana.")
+        st.caption(f"A barra cobre os percentis 10 a 90 dos salários válidos de {periodo_label}, calculados nos eventos do recorte. O ponto laranja é a mediana.")
     else:
         # Intervalo de meses e/ou vários estados → faixa das medianas (sem somar percentis).
         cargo_geos = state_geos if region_level else geos_sel
@@ -462,7 +462,7 @@ def employment(package):
             lo=("admissoes_p50", "min"), hi=("admissoes_p50", "max"),
             estados=("geo", "nunique"), meses=("periodo", "nunique"))
         if region_level:
-            st.caption(f"Faixa da mediana por cargo entre os estados do {location} ({periodo_label}). Cada barra vai da menor à maior mediana estadual — os percentis não são somados entre estados nem entre meses.")
+            st.caption(f"Variação das medianas mensais por cargo entre estados e meses de {location} ({periodo_label}). Não é uma faixa p10–p90 do período; cada célula estado × mês tem amostra própria.")
         else:
             st.caption(f"Faixa da mediana por cargo mês a mês em {location} ({periodo_label}). Cada barra vai do mês de menor ao de maior mediana — os percentis não são somados entre meses.")
         if por_cargo.empty:
@@ -524,7 +524,7 @@ def employment(package):
         else:
             salary = salary.mark_point(color=theme.LARANJA, filled=True, size=70) if valid_months == 1 else salary.mark_line(color=theme.LARANJA, point=False)
             chart(salary.properties(height=330))
-        if single and row is not None and row.admissoes_validos >= MIN_N and row.desligamentos_validos >= MIN_N:
+        if row is not None and row.admissoes_validos >= MIN_N and row.desligamentos_validos >= MIN_N:
             st.subheader("Quem entra e quem sai")
             st.write(f"A mediana de entrada é {money_text(row.admissoes_p50)}. A mediana dos desligamentos é {money_text(row.desligamentos_p50)}. São grupos de eventos: não acompanhamos o salário da mesma pessoa.")
 
@@ -538,12 +538,19 @@ def employment(package):
             else:
                 med = money(r.admissoes_p50.iloc[0]) if len(r) else "Indisponível"
             linhas.append({"Período": lbl, "Contratações": int(r.admissoes.sum()), "Saídas": int(r.desligamentos.sum()), "Mediana de entrada (R$)": med})
-        st.dataframe(pd.DataFrame(linhas), hide_index=True)
-        st.caption("Mesmo cargo e local, com nove meses em cada ano." + (" No nível de região, a mediana é a faixa entre os estados." if aggregated else ""))
+        comparison = pd.DataFrame(linhas)
+        if aggregated:
+            comparison = comparison.rename(columns={"Mediana de entrada (R$)": "Faixa das medianas estaduais (R$)"})
+        st.dataframe(comparison, hide_index=True)
+        st.caption("Comparação fixa de jan–set, independente dos filtros de início e fim. Mesmo cargo e local, com nove meses em cada ano." + (" Na região, a faixa cobre as medianas estaduais do período; não é a mediana regional." if aggregated else ""))
 
     export = sub.copy()
     export["recorte"] = export.geo.str.replace("UF_", "", regex=False).replace({"BR": "Brasil", "NE": "Nordeste"})
-    export = export[["mes", "recorte", "admissoes", "desligamentos", "admissoes_p10", "admissoes_p50", "admissoes_p90", "admissoes_validos"]].rename(columns={
+    export["Área selecionada"] = area
+    export["Cargo selecionado"] = occupations.get(cargo, "Todos os cargos")
+    export["Período selecionado"] = periodo_label
+    export["Preços de referência"] = "Mar/2025"
+    export = export[["mes", "recorte", "Área selecionada", "Cargo selecionado", "Período selecionado", "Preços de referência", "admissoes", "desligamentos", "admissoes_p10", "admissoes_p50", "admissoes_p90", "admissoes_validos"]].rename(columns={
         "mes": "Mês", "recorte": "Recorte", "admissoes": "Contratações", "desligamentos": "Saídas",
         "admissoes_p10": "Salário p10 (R$)", "admissoes_p50": "Mediana (R$)", "admissoes_p90": "Salário p90 (R$)", "admissoes_validos": "Contratações válidas"})
     download("Baixar dados desta tela (CSV)", export, "salarios_e_vagas.csv")

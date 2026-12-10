@@ -98,6 +98,24 @@ def caged_query(package, geo, period, kind="total", category="Todos"):
     return table[table.geo.eq(geo) & table.periodo.eq(period) & table.tipo.eq(kind) & table.categoria.eq(category)].copy()
 
 
+def selected_months(available, start, end):
+    months = sorted(set(available))
+    if start not in months or end not in months:
+        raise ValueError("Selecione meses disponíveis nos dados.")
+    if start > end:
+        raise ValueError("O mês inicial deve ser anterior ou igual ao mês final.")
+    return [month for month in months if start <= month <= end]
+
+
+def exact_period(package, months):
+    """Reuse a precomputed distribution only when the selected months match exactly."""
+    table = package["emprego"]
+    for key, spec in package["metadata"]["periodos"].items():
+        if sorted(spec["meses"]) == sorted(months) and table.periodo.eq(key).any():
+            return key
+    return None
+
+
 def caged_groups(package, geo, period, area, cargo):
     table = package["emprego"]
     kind = "area" if area == "Todas" and cargo == "Todos" else "cargo"

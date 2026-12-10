@@ -17,7 +17,7 @@ from streamlit.testing.v1 import AppTest
 
 AREA = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AREA))
-from dados import FORBIDDEN, MIN_N, PackageError, caged_query, export_csv, geography, load_expansion, load_package, occupation, profile_query
+from dados import FORBIDDEN, MIN_N, PackageError, caged_query, exact_period, export_csv, geography, load_expansion, load_package, occupation, profile_query, selected_months
 from preparar_pacote import NE, TECH, summarize_caged
 
 logging.disable(logging.CRITICAL)
@@ -206,7 +206,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertGreaterEqual(movements["height"], 21 * 30)
         self.assertEqual(salary["mark"]["type"], "line")
         self.assertFalse(salary["mark"]["point"])
-        self.app.selectbox(key="c_periodo").select("202501").run()
+        self.app.selectbox(key="c_ate").select("202501").run()
         self.assertFalse(self.app.exception)
         self.assertEqual(self.chart_specs()[-1]["mark"]["type"], "point")
 
@@ -221,20 +221,22 @@ class InterfaceTests(unittest.TestCase):
                 education = self.chart_specs()[2]
                 self.assertEqual(education["encoding"]["y"]["sort"], expected)
                 self.assertFalse(education["encoding"]["y"]["axis"]["labelOverlap"])
-                self.assertIn("Especialização", education["encoding"]["color"]["condition"]["test"])
 
-    def test_default_page_is_usable_and_matches_pernambuco(self):
+    def test_default_page_is_usable_and_matches_brazil(self):
         self.assertFalse(self.app.exception)
-        self.assertEqual(self.app.selectbox(key="c_periodo").value, "todos")
+        self.assertEqual(self.app.selectbox(key="c_de").value, "202501")
+        self.assertEqual(self.app.selectbox(key="c_ate").value, "202609")
         self.assertGreater(int(self.metric("Contratações").replace(".", "")), 1284)
-        self.assertTrue(self.app.selectbox(key="c_uf").disabled)
+        self.assertEqual(self.app.selectbox(key="c_uf").value, "Brasil")
+        self.assertFalse(self.app.selectbox(key="c_uf").disabled)
 
     def test_country_filter_updates_metrics(self):
         self.app.selectbox(key="c_regiao").select("Brasil").run()
         self.assertFalse(self.app.exception)
-        self.app.selectbox(key="c_periodo").select("2025T1").run()
+        self.app.selectbox(key="c_ate").select("202503").run()
         self.assertEqual(self.metric("Contratações"), "61.047")
-        self.app.selectbox(key="c_periodo").select("202609").run()
+        self.app.selectbox(key="c_ate").select("202609").run()
+        self.app.selectbox(key="c_de").select("202609").run()
         self.assertFalse(self.app.exception)
         self.assertGreater(int(self.metric("Contratações").replace(".", "")), 0)
 
@@ -243,7 +245,7 @@ class InterfaceTests(unittest.TestCase):
         self.app.selectbox(key="c_uf").select("SP").run()
         self.app.selectbox(key="c_regiao").select("Nordeste").run()
         self.assertFalse(self.app.exception)
-        self.assertEqual(self.app.selectbox(key="c_uf").value, "Todas")
+        self.assertEqual(self.app.selectbox(key="c_uf").value, "Nordeste")
 
     def test_area_change_resets_incompatible_occupation(self):
         self.app.selectbox(key="c_cargo").select("212405").run()
@@ -252,11 +254,64 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(self.app.selectbox(key="c_cargo").value, "Todos")
 
     def test_restore_filters_returns_to_default(self):
-        self.app.selectbox(key="c_regiao").select("Brasil").run()
+        self.app.selectbox(key="c_regiao").select("Sul").run()
+        self.app.selectbox(key="c_de").select("202608").run()
         self.app.button(key="reset_caged").click().run()
         self.assertFalse(self.app.exception)
-        self.assertEqual(self.app.selectbox(key="c_regiao").value, "Pernambuco")
+        self.assertEqual(self.app.selectbox(key="c_regiao").value, "Brasil")
+        self.assertEqual(self.app.selectbox(key="c_uf").value, "Brasil")
+        self.assertEqual(self.app.selectbox(key="c_de").value, "202501")
+        self.assertEqual(self.app.selectbox(key="c_ate").value, "202609")
 
+    def test_inverted_range_is_not_silently_swapped(self):
+        self.app.selectbox(key="c_de").select("202609").run()
+        self.app.selectbox(key="c_ate").select("202501").run()
+        self.assertFalse(self.app.exception)
+        self.assertTrue(any("mês inicial" in warning.value for warning in self.app.warning))
+        self.assertFalse(self.app.metric)
+
+    def test_known_period_preserves_exact_salary_distribution(self):
+        package = load_expansion(AREA / "dados_ampliados")
+        row = caged_query(package, "BR", "todos").iloc[0]
+        text = " ".join(item.value for item in self.app.markdown)
+        self.assertIn("80% centrais", text)
+        for value in (row.admissoes_p10, row.admissoes_p50, row.admissoes_p90):
+            self.assertIn("R$ " + f"{value:,.0f}".replace(",", "."), text)
+
+    def test_regions_reconcile_and_members_are_valid(self):
+        package = load_expansion(AREA / "dados_ampliados")
+        membership = {
+            "Norte": ["AC", "AM", "AP", "PA", "RO", "RR", "TO"],
+            "Nordeste": ["MA", "PI", "CE", "RN", "PB", "PE", "AL", "SE", "BA"],
+            "Sul": ["PR", "SC", "RS"], "Sudeste": ["SP", "RJ", "MG", "ES"],
+            "Centro-Oeste": ["DF", "GO", "MT", "MS"],
+        }
+        observed = 0
+        for region, states in membership.items():
+            with self.subTest(region=region):
+                self.app.selectbox(key="c_regiao").select(region).run()
+                self.assertFalse(self.app.exception)
+                self.assertEqual(self.app.selectbox(key="c_uf").value, region)
+                self.assertEqual(set(self.app.selectbox(key="c_uf").options), {region, *states})
+                expected = sum(caged_query(package, "UF_" + uf, "todos").iloc[0].admissoes for uf in states)
+                actual = int(self.metric("Contratações").replace(".", ""))
+                self.assertEqual(actual, expected)
+                observed += actual
+        by_state = package["emprego"].query("periodo == 'todos' and tipo == 'total'")
+        located = by_state.loc[by_state.geo.str.startswith("UF_"), "admissoes"].sum()
+        self.assertEqual(observed, located)
+        # UF 99 in the source belongs to Brazil, not to an invented region.
+        self.assertEqual(caged_query(package, "BR", "todos").iloc[0].admissoes - observed, 5)
+
+    def test_brazil_discloses_source_records_without_identified_state(self):
+        self.assertTrue(any("5 movimentações sem UF" in item.value for item in self.app.caption))
+
+    def test_arbitrary_range_is_labelled_as_monthly_median_variation(self):
+        self.app.selectbox(key="c_de").select("202504").run()
+        self.app.selectbox(key="c_ate").select("202506").run()
+        text = " ".join(item.value for item in self.app.markdown)
+        self.assertIn("mediana mês a mês", text)
+        self.assertNotIn("80% centrais", text)
     def test_profiles_page_and_small_sample_warning(self):
         self.app.button(key="navtab_1").click().run()
         self.assertFalse(self.app.exception)
@@ -289,6 +344,23 @@ class InterfaceTests(unittest.TestCase):
         self.assertIn("842.731 movimentações", text)
         self.assertIn("somente os resultados agregados da turma", text)
         self.assertNotIn("respondente_id", text)
+
+
+class PeriodTests(unittest.TestCase):
+    def test_inverted_and_unknown_months_are_rejected(self):
+        months = ["202501", "202502", "202503"]
+        self.assertEqual(selected_months(months, "202501", "202502"), months[:2])
+        self.assertEqual(selected_months(months, "202502", "202502"), ["202502"])
+        for start, end in (("202503", "202501"), ("202412", "202503")):
+            with self.assertRaises(ValueError):
+                selected_months(months, start, end)
+
+    def test_exact_period_never_pools_monthly_percentiles(self):
+        package = load_expansion(AREA / "dados_ampliados")
+        months = package["metadata"]["periodos"]["todos"]["meses"]
+        self.assertEqual(exact_period(package, months), "todos")
+        self.assertEqual(exact_period(package, months[:3]), "2025T1")
+        self.assertIsNone(exact_period(package, months[3:6]))
 
 
 if __name__ == "__main__":

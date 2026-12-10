@@ -33,6 +33,7 @@ O CAGED registra **movimentações**, não pessoas únicas nem vagas em aberto. 
 ## Resultados e limites
 
 - **Emprego formal:** o painel permite filtrar por período, local e ocupação. As comparações entre 2025 e 2026 usam janeiro a setembro de ambos os anos.
+- **Filtros:** início e fim são explícitos; datas invertidas exigem correção. Os percentis do período aparecem quando existe distribuição conjunta no pacote. Nos demais recortes, a faixa é identificada como variação entre medianas mensais, sem somar percentis.
 - **Regressão salarial:** o erro médio absoluto foi de **R$ 2.778** no teste de 2026, contra **R$ 3.911** da referência baseada na mediana do treino.
 - **Busca ativa de emprego:** ao testar na edição mais recente, o classificador identificou **7,5%** das pessoas que declararam estar buscando emprego. O desempenho não sustenta uso individual.
 
@@ -42,6 +43,7 @@ O CAGED registra **movimentações**, não pessoas únicas nem vagas em aberto. 
 - [Notebook executado](inteligencia_de_carreiras/03_analise_exploratoria/analise_ampliada.ipynb): análises, gráficos e métricas.
 - [Fontes e preparação dos dados](inteligencia_de_carreiras/datasets/ATUALIZACAO_2025_2026.md): procedência, tratamento e reprodução.
 - [Guia do dashboard](inteligencia_de_carreiras/06_dashboard_e_publicacao/README.md): execução, testes e publicação.
+- [Revisão dos filtros de regiões e datas](inteligencia_de_carreiras/06_dashboard_e_publicacao/REVISAO_FILTROS.md): correções, limites e conferência funcional.
 - [Índice geral](docs/README.md): etapas do projeto e documentação do Ciclo 1.
 
 Projeto desenvolvido pelo Grupo 12 na CESAR School, na trilha de Análise e Visualização de Dados.

@@ -38,13 +38,13 @@ arquivos, não treina modelos e não envia respostas a serviços externos.
 
 | Visão | Conteúdo e filtros |
 | --- | --- |
-| Salários e vagas | 21 meses e recortes anuais; região, UF, área e cargo; mediana/p10/p90 e comparação jan–set entre anos |
+| Salários e vagas | Brasil e cinco regiões, UF, início/fim, área e cargo; percentis exatos onde disponíveis e variação de medianas nos demais recortes; comparação fixa jan–set entre anos |
 | Quem trabalha na área | Edições 2024/2025 e 2025/2026, separadas; região, senioridade, trabalho, faixas, tecnologias e formação |
 | Previsões | Regressão e classificação reavaliadas, com métricas, períodos e diagnósticos agregados |
 | CESAR School | Resultados agregados das 35 respostas do grupo |
 | Sobre os dados | Procedência, períodos, limitações, privacidade e download do manifesto |
 
-O padrão inicial é Pernambuco com os 21 meses do CAGED e Brasil na edição
+O padrão inicial é Brasil com os 21 meses do CAGED e Brasil na edição
 2025/2026 do State of Data. Filtros de
 uma fonte não alteram as métricas reservadas dos modelos. Ausências de pesquisa
 não viram respostas negativas. Estatísticas salariais e comparações exigem n>=30;
@@ -83,7 +83,7 @@ na raiz, use o mesmo interpretador `$python` definido na seção Executar:
 & $python -m pip install -r inteligencia_de_carreiras/06_dashboard_e_publicacao/requirements_testes.txt
 & $python -m unittest discover -s inteligencia_de_carreiras/06_dashboard_e_publicacao/tests -v
 & $python -m playwright install chromium
-& $python inteligencia_de_carreiras/07_consolidacao_e_validacao/verificar_ampliacao.py --url http://localhost:8502
+& $python inteligencia_de_carreiras/06_dashboard_e_publicacao/verificar_filtros.py --url http://localhost:8502 --evidencias inteligencia_de_carreiras/06_dashboard_e_publicacao/resultados_locais/revisao_filtros
 ```
 
 O último comando exige o servidor já iniciado; ajuste a URL se usar outra porta.
@@ -91,19 +91,20 @@ Os testes de integração usam os
 datasets locais apenas para conferir os agregados; o app publicado não os exige.
 `validar_entrega.py` reúne as suites das etapas anteriores e exige também as
 dependências das etapas 02-05; não é necessário para servir o dashboard.
-O pacote tem hashes por arquivo e origem. Quantis de cada combinação de filtros
-são calculados diretamente dos eventos elegíveis, nunca combinando percentis.
+O pacote tem hashes por arquivo e origem. Os quantis disponíveis no pacote
+foram calculados nos eventos elegíveis. Eles só são reutilizados quando local
+e meses correspondem exatamente ao agregado. Nos demais intervalos, o painel
+mostra variação das medianas mensais/estaduais, não uma distribuição conjunta.
+Veja o [registro de revisão dos filtros](REVISAO_FILTROS.md).
 Na pesquisa, cada pergunta mantém seu denominador e categorias pequenas são
 reunidas como Outras respostas, sem criar participantes adicionais.
 
 ## Publicação
 
-**Dashboard local implementado; hospedagem externa ainda não executada.** A etapa
-inclui a proposta completa de publicação no Streamlit Community Cloud. A entrega
-inicial das oito etapas está versionada no commit `c789019`; isso não publica
-automaticamente o dashboard. Vincular a conta de hospedagem e realizar o teste
-remoto continuam pendentes e dependem de acesso do grupo. Os registros de execução
-preservam a situação anterior ao versionamento, sem reescrever as evidências.
+O [endereço publicado no Streamlit Community Cloud](https://radar-de-carreiras-3rdrmmdbajwwyrtmgnjx8m.streamlit.app)
+está registrado no README principal. A revisão dos filtros foi testada
+localmente; confirme a versão implantada antes da apresentação. Os registros
+antigos preservam o estado da época, inclusive a hospedagem então pendente.
 
 Para publicação, use o arquivo `dashboard.py` desta pasta e inclua
 `dados_ampliados/` e `cesar_pesquisa_agregada.json`. Não publique microdados,
