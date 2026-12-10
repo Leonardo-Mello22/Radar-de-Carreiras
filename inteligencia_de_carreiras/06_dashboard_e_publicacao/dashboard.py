@@ -226,7 +226,7 @@ def category_axis(field, order):
 
 
 def reset(prefix):
-    defaults = {"c_regiao": "Pernambuco", "c_uf": "PE", "c_periodo": "todos", "c_area": "Todas", "c_cargo": "Todos",
+    defaults = {"c_regiao": "Brasil", "c_uf": "Brasil", "c_de": "", "c_ate": "", "c_area": "Todas", "c_cargo": "Todos",
                 "p_regiao": "Brasil", "p_uf": "Todas", "p_senior": "Todos", "p_modelo": "Todos", "p_edicao": "2025/2026"}
     for key, value in defaults.items():
         if key.startswith(prefix):
@@ -235,6 +235,11 @@ def reset(prefix):
 
 def clear_uf(prefix):
     st.session_state[prefix+"uf"] = "PE" if st.session_state[prefix+"regiao"] == "Pernambuco" else "Todas"
+
+
+def clear_uf_regiao(prefix):
+    # No filtro de emprego, "todos os estados" é representado pelo próprio nome da região.
+    st.session_state[prefix+"uf"] = st.session_state[prefix+"regiao"]
 
 
 def location_filters(package, prefix, default_region):
@@ -256,16 +261,47 @@ def download(label, table, filename):
 
 
 def employment(package):
-    st.markdown('<div class="pintro"><span class="eyebrow">salários e oportunidades</span>'
-                '<h2>Quanto pagam, e onde tem vaga?</h2>'
-                '<p>Admissões e desligamentos formais em TI de janeiro de 2025 a setembro de 2026. Salários em valores de março de 2025, corrigidos pelo IPCA.</p></div>',
+    _mes = {"01": "Jan", "02": "Fev", "03": "Mar", "04": "Abr", "05": "Mai", "06": "Jun",
+            "07": "Jul", "08": "Ago", "09": "Set", "10": "Out", "11": "Nov", "12": "Dez"}
+    _meses_emprego = sorted(m for m in (str(p) for p in package["emprego"]["periodo"].unique()) if m.isdigit() and len(m) == 6)
+    if _meses_emprego:
+        _a, _z = _meses_emprego[0], _meses_emprego[-1]
+        _faixa = (f"{_mes[_a[4:6]].lower()}/{_a[:4]}" if _a == _z
+                  else f"{_mes[_a[4:6]].lower()}/{_a[:4]} a {_mes[_z[4:6]].lower()}/{_z[:4]}")
+    else:
+        _faixa = "o período disponível"
+    st.markdown(f'<div class="pintro"><span class="eyebrow">salários e oportunidades</span>'
+                f'<h2>Quanto pagam, e onde tem vaga?</h2>'
+                f'<p>Admissões e desligamentos formais em TI ({_faixa}), com salários já corrigidos pela inflação (IPCA).</p></div>',
                 unsafe_allow_html=True)
 
     catalog = package["metadata"]["catalogo"]
     periods = package["metadata"]["periodos"]
-    labels = {key: value["rotulo"] for key, value in periods.items()}
+    # Só mostra períodos cujos meses existem de fato nos dados — padroniza a lista
+    # e evita opções vazias que "não filtram" (ex.: intervalos até 2026 sem dados).
+    disponiveis = set(package["emprego"]["periodo"].astype(str).unique())
+    periods = {k: v for k, v in periods.items()
+               if all(str(m) in disponiveis for m in v["meses"])} or periods
+    labels = {}
+    for key, value in periods.items():  # rótulos gerados dos meses reais (padroniza o campo período)
+        ms = [str(m) for m in value["meses"]]
+        if len(ms) == 1:
+            labels[key] = f"{_mes[ms[0][4:6]]}/{ms[0][:4]}"
+        else:
+            a, z = ms[0], ms[-1]
+            labels[key] = (f"{_mes[a[4:6]]}–{_mes[z[4:6]]}/{a[:4]}" if a[:4] == z[:4]
+                           else f"{_mes[a[4:6]]}/{a[:4]} a {_mes[z[4:6]]}/{z[:4]}")
     area_atual = st.session_state.get("c_area", "Todas")
     occupations = {v["categoria"]: v["rotulo"] for v in catalog if v["tipo"] == "cargo" and (area_atual == "Todas" or v["area"] == area_atual)}
+
+    REGIOES = {
+        "Norte": ["AC", "AM", "AP", "PA", "RO", "RR", "TO"],
+        "Nordeste": ["MA", "PI", "CE", "RN", "PB", "PE", "AL", "SE", "BA"],
+        "Sul": ["PR", "SC", "RS"],
+        "Sudeste": ["SP", "RJ", "MG", "ES"],
+        "Centro-Oeste": ["DF", "GO", "MT", "MS"],
+    }
+    todos_ufs = {p["sigla"] for p in package["metadata"]["ufs"]}
 
     with st.container(key="filtros"):
         f1, f2 = st.columns([1.5, 1])
@@ -275,35 +311,79 @@ def employment(package):
                 st.session_state["c_cargo"] = "Todos"
             cargo = st.selectbox("qual cargo?", options, format_func=lambda v: occupations.get(v, "Todos os cargos"), key="c_cargo", persist_state="session")
         with f2:
-            regions = ["Pernambuco", "Nordeste", "Brasil"]
-            region = st.selectbox("onde?", regions, key="c_regiao", on_change=clear_uf, args=("c_",), persist_state="session")
+            regions = ["Brasil", "Norte", "Nordeste", "Sul", "Sudeste", "Centro-Oeste"]
+            if st.session_state.get("c_regiao") not in regions:
+                st.session_state["c_regiao"] = "Brasil"
+            region = st.selectbox("onde?", regions, key="c_regiao", on_change=clear_uf_regiao, args=("c_",), persist_state="session")
         st.divider()
-        m1, m2, m3 = st.columns(3)
-        period = m1.selectbox("período", list(periods), format_func=labels.get, key="c_periodo", persist_state="session")
+        if not _meses_emprego:
+            st.info("Não há meses de emprego carregados no pacote.")
+            return
+        mes_label = lambda m: f"{_mes[m[4:6]]}/{m[:4]}"
+        m1, m2, m3, m4 = st.columns(4)
+        if st.session_state.get("c_de") not in _meses_emprego:
+            st.session_state["c_de"] = _meses_emprego[0]
+        if st.session_state.get("c_ate") not in _meses_emprego:
+            st.session_state["c_ate"] = _meses_emprego[-1]
+        de = m1.selectbox("de", _meses_emprego, format_func=mes_label, key="c_de", persist_state="session")
+        ate = m2.selectbox("até", _meses_emprego, format_func=mes_label, key="c_ate", persist_state="session")
         areas = ["Todas", *[v["categoria"] for v in catalog if v["tipo"] == "area"]]
-        area = m2.selectbox("área", areas, key="c_area", persist_state="session")
-        ufs = [p["sigla"] for p in package["metadata"]["ufs"] if region != "Nordeste" or p["nordeste"]]
-        uf_options = ["PE"] if region == "Pernambuco" else ["Todas", *ufs]
+        area = m3.selectbox("área", areas, key="c_area", persist_state="session")
+        estados_regiao = sorted(todos_ufs) if region == "Brasil" else [u for u in REGIOES[region] if u in todos_ufs]
+        uf_options = [region, *estados_regiao]  # a 1ª opção (nome da região) já significa "todos"
         if st.session_state.get("c_uf") not in uf_options:
-            st.session_state["c_uf"] = uf_options[0]
-        uf = m3.selectbox("estado", uf_options, key="c_uf", disabled=region == "Pernambuco", persist_state="session")
+            st.session_state["c_uf"] = region
+        uf = m4.selectbox("estado", uf_options, key="c_uf", persist_state="session")
         st.button("Limpar filtros", icon=":material/restart_alt:", key="reset_caged", on_click=reset, args=("c_",))
 
-    geo = geography(region, uf)
-    location = "Pernambuco" if region == "Pernambuco" else (uf if uf != "Todas" else region)
+    if de > ate:
+        de, ate = ate, de
+    months = [m for m in _meses_emprego if de <= m <= ate]
+    month_labels = [mes_label(m) for m in months]
+    single = len(months) == 1
+    periodo_label = mes_label(de) if single else f"{mes_label(de)} a {mes_label(ate)}"
+
+    if uf != region:
+        geos_sel, location = ["UF_" + uf], uf
+    elif region == "Brasil":
+        geos_sel, location = ["BR"], "Brasil"
+    elif region == "Nordeste":
+        geos_sel, location = ["NE"], "Nordeste"
+    else:  # Norte, Sul, Sudeste, Centro-Oeste não têm agregado pronto → soma os estados
+        geos_sel, location = ["UF_" + u for u in estados_regiao], region
+    aggregated = len(geos_sel) > 1
+    region_level = uf == region  # "todos os estados" da região (inclui Brasil e Nordeste)
+    state_geos = ["UF_" + u for u in estados_regiao]  # estados-membros, mesmo quando há agregado pronto
+
     kind, category = occupation(area, cargo)
-    rows = caged_query(package, geo, period, kind, category)
-    if rows.empty or rows.iloc[0].n_eventos == 0:
+    table = package["emprego"]
+    sub = table[table.geo.isin(geos_sel) & table.tipo.eq(kind) & table.categoria.eq(category)
+                & table.periodo.astype(str).isin(months)].copy()
+    sub["_m"] = sub.periodo.astype(str)
+    sub = sub.sort_values("_m")
+    sub["mes"] = sub._m.map(mes_label)
+    if sub.empty or sub.n_eventos.sum() == 0:
         st.info("Não encontramos movimentações para essa combinação de filtros.")
         return
-    row = rows.iloc[0]
-    cargo_label = occupations[cargo] if cargo != "Todos" else "TI em geral"
-    st.caption(f"{labels[period]} · {location} · {cargo_label}")
 
-    if row.admissoes_validos < MIN_N:
+    cargo_label = occupations[cargo] if cargo != "Todos" else "TI em geral"
+    st.caption(f"{periodo_label} · {location} · {cargo_label}")
+
+    # Contagens são aditivas: somam por mês (um ou vários estados).
+    ordem = {mes_label(m): i for i, m in enumerate(months)}
+    monthly = sub.groupby("mes", as_index=False, sort=False).agg(
+        admissoes=("admissoes", "sum"), desligamentos=("desligamentos", "sum"))
+    monthly = monthly.sort_values("mes", key=lambda s: s.map(ordem))
+    admissoes = int(monthly.admissoes.sum())
+    desligamentos = int(monthly.desligamentos.sum())
+    diferenca = admissoes - desligamentos
+    valid = sub[sub.admissoes_p50.notna()]
+    row = sub.iloc[0] if (single and not aggregated) else None
+
+    if single and not aggregated and row.admissoes_validos < MIN_N:
         st.markdown(f"**Salário típico de entrada · {cargo_label} · {location}**")
         st.warning(f"Há poucos dados de salário aqui (menos de {MIN_N} contratações), então não mostramos o valor para não enganar. Experimente 'Todos os cargos' ou uma região maior.")
-    else:
+    elif single and not aggregated:
         pct = max(6, min(94, (row.admissoes_p50 - row.admissoes_p10) / max(row.admissoes_p90 - row.admissoes_p10, 1) * 100))
         st.markdown(f'''<div class="answer-fig">
   <div>
@@ -317,29 +397,79 @@ def employment(package):
     <div class="src">Fonte: Novo CAGED · n = {count(row.admissoes_validos)} contratações</div>
   </div>
 </div>''', unsafe_allow_html=True)
+    elif valid.empty:
+        titulo = "mediana por estado" if aggregated else "mediana mês a mês"
+        st.markdown(f"**Salário de entrada · {titulo} · {cargo_label} · {location}**")
+        st.warning(f"Nenhum recorte desse período tem contratações suficientes (mínimo de {MIN_N}) para mostrar a mediana sem enganar. Experimente 'Todos os cargos' ou um estado específico.")
+    else:
+        lo, hi = float(valid.admissoes_p50.min()), float(valid.admissoes_p50.max())
+        n_val = int(valid.admissoes_validos.sum())
+        if aggregated:
+            titulo = "mediana por estado"
+            frase = (f"Entre os estados do {location} ({periodo_label}), a <b>mediana mensal por estado</b> do "
+                     f"salário de entrada variou de <b>{money(lo)}</b> a <b>{money(hi)}</b>. Como não dá para somar "
+                     f"percentis de estados diferentes, mostramos a faixa entre eles.")
+            rot_lo, rot_hi = "estado mais baixo", "estado mais alto"
+            fonte = f"Fonte: Novo CAGED · {valid.geo.nunique()} estados com dado · n = {count(n_val)} contratações válidas"
+        else:
+            titulo = "mediana mês a mês"
+            frase = (f"De {periodo_label}, a <b>mediana mensal</b> do salário de entrada variou de <b>{money(lo)}</b> "
+                     f"a <b>{money(hi)}</b>. Veja a evolução mês a mês no gráfico abaixo.")
+            rot_lo, rot_hi = "mês mais baixo", "mês mais alto"
+            fonte = f"Fonte: Novo CAGED · {len(valid)} de {len(months)} meses com dado · n = {count(n_val)} contratações válidas"
+        st.markdown(f'''<div class="answer-fig">
+  <div>
+    <div class="lbl">Salário de entrada · {titulo} · {cargo_label} · {location}</div>
+    <div class="big">{money(lo)}<small> a </small>{money(hi)}<small> /mês</small></div>
+    <div class="faixa">{frase}</div>
+  </div>
+  <div class="track-wrap">
+    <div class="tlabels"><span>{rot_lo}<br><b>{money(lo)}</b></span><span>{rot_hi}<br><b>{money(hi)}</b></span></div>
+    <div class="track"></div>
+    <div class="src">{fonte}</div>
+  </div>
+</div>''', unsafe_allow_html=True)
 
     k1, k2, k3 = st.columns(3)
-    k1.metric("Contratações", count(row.admissoes), help="Eventos de admissão, não pessoas únicas nem vagas abertas.")
-    k2.metric("Saídas", count(row.desligamentos), help="Eventos de desligamento no período.")
-    k3.metric("Diferença de movimentos", count(row.diferenca_mov), help="Admissões menos desligamentos nos arquivos MOV, sem os ajustes do saldo oficial.")
+    k1.metric("Contratações", count(admissoes), help="Eventos de admissão somados no período, não pessoas únicas nem vagas abertas.")
+    k2.metric("Saídas", count(desligamentos), help="Eventos de desligamento somados no período.")
+    k3.metric("Diferença de movimentos", count(diferenca), help="Admissões menos desligamentos nos arquivos MOV, somadas no período, sem os ajustes do saldo oficial.")
 
     st.subheader("Quanto pagam, por cargo")
-    groups = caged_groups(package, geo, period, area, cargo)
-    eligible = groups[groups.admissoes_validos.ge(MIN_N)].copy()
-    if eligible.empty:
-        st.info("Ainda não há dados suficientes para mostrar o salário por cargo aqui.")
+    if region_level:
+        kind_grp = "area" if (area == "Todas" and cargo == "Todos") else "cargo"
+        grp = table[table.geo.isin(state_geos) & table.periodo.astype(str).isin(months) & table.tipo.eq(kind_grp)]
+        if area != "Todas":
+            grp = grp[grp.area.eq(area)]
+        if cargo != "Todos":
+            grp = grp[grp.categoria.eq(cargo)]
+        grp = grp[grp.admissoes_validos.ge(MIN_N)]  # cada célula estado×mês precisa de amostra própria
+        por_cargo = grp.groupby("rotulo", as_index=False).agg(
+            lo=("admissoes_p50", "min"), hi=("admissoes_p50", "max"),
+            estados=("geo", "nunique"), meses=("periodo", "nunique"))
+        st.caption(f"Faixa da mediana por cargo entre os estados do {location} ({periodo_label}). Cada barra vai da menor à maior mediana estadual no período — os percentis não são somados entre estados nem entre meses.")
+        if por_cargo.empty:
+            st.info("Ainda não há dados suficientes para mostrar o salário por cargo nesta região.")
+        else:
+            base = alt.Chart(por_cargo).encode(y=category_axis("rotulo", alt.SortField("hi", order="descending")),
+                tooltip=[alt.Tooltip("rotulo:N", title="Cargo ou área"), alt.Tooltip("lo:Q", title="Menor mediana (R$)", format=",.0f"), alt.Tooltip("hi:Q", title="Maior mediana (R$)", format=",.0f"), alt.Tooltip("estados:Q", title="Estados com dado"), alt.Tooltip("meses:Q", title="Meses com dado")])
+            rule = base.mark_rule(strokeWidth=7, color=theme.FAIXA_PREENCHIMENTO).encode(x=alt.X("lo:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True)), x2="hi:Q")
+            point = base.mark_point(filled=True, color=theme.LARANJA, size=65).encode(x="hi:Q")
+            chart((rule + point).properties(height=alt.Step(34)))
     else:
-        base = alt.Chart(eligible).encode(y=category_axis("rotulo", alt.SortField("admissoes_p50", order="descending")), tooltip=[alt.Tooltip("rotulo:N", title="Cargo ou área"), alt.Tooltip("admissoes_validos:Q", title="Contratações"), alt.Tooltip("admissoes_p10:Q", title="Mais baixo (R$)", format=",.0f"), alt.Tooltip("admissoes_p50:Q", title="Típico (R$)", format=",.0f"), alt.Tooltip("admissoes_p90:Q", title="Mais alto (R$)", format=",.0f")])
-        rule = base.mark_rule(strokeWidth=7, color=theme.FAIXA_PREENCHIMENTO).encode(x=alt.X("admissoes_p10:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True)), x2="admissoes_p90:Q")
-        points = base.mark_point(filled=True, color=theme.LARANJA, size=65).encode(x="admissoes_p50:Q")
-        chart((rule + points).properties(height=alt.Step(34)))
-    st.caption("A barra cobre os percentis 10 a 90 dos salários válidos. O ponto laranja é a mediana.")
+        if not single:
+            st.caption(f"Faixa por cargo no mês de {mes_label(ate)}. Os percentis não podem ser somados entre meses, então mostramos o mês final do período.")
+        groups = caged_groups(package, geos_sel[0], ate, area, cargo)
+        eligible = groups[groups.admissoes_validos.ge(MIN_N)].copy()
+        if eligible.empty:
+            st.info("Ainda não há dados suficientes para mostrar o salário por cargo aqui.")
+        else:
+            base = alt.Chart(eligible).encode(y=category_axis("rotulo", alt.SortField("admissoes_p50", order="descending")), tooltip=[alt.Tooltip("rotulo:N", title="Cargo ou área"), alt.Tooltip("admissoes_validos:Q", title="Contratações"), alt.Tooltip("admissoes_p10:Q", title="Mais baixo (R$)", format=",.0f"), alt.Tooltip("admissoes_p50:Q", title="Típico (R$)", format=",.0f"), alt.Tooltip("admissoes_p90:Q", title="Mais alto (R$)", format=",.0f")])
+            rule = base.mark_rule(strokeWidth=7, color=theme.FAIXA_PREENCHIMENTO).encode(x=alt.X("admissoes_p10:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True)), x2="admissoes_p90:Q")
+            points = base.mark_point(filled=True, color=theme.LARANJA, size=65).encode(x="admissoes_p50:Q")
+            chart((rule + points).properties(height=alt.Step(34)))
+        st.caption("A barra cobre os percentis 10 a 90 dos salários válidos. O ponto laranja é a mediana.")
 
-    table = package["emprego"]
-    months = periods[period]["meses"]
-    month_labels = [labels[month] for month in months]
-    monthly = table[table.geo.eq(geo) & table.tipo.eq(kind) & table.categoria.eq(category) & table.periodo.isin(months)].copy()
-    monthly["mes"] = monthly.periodo.map(labels)
     st.subheader("Contratações e saídas, mês a mês")
     movement = monthly.melt(id_vars=["mes"], value_vars=["admissoes", "desligamentos"], var_name="movimento", value_name="n")
     movement["movimento"] = movement.movimento.map({"admissoes": "Contratações", "desligamentos": "Saídas"})
@@ -355,33 +485,64 @@ def employment(package):
                  alt.Tooltip("n:Q", title="Movimentações")],
     ).properties(height=max(170, len(month_labels) * 50)))
 
-    st.subheader("Salário de entrada ao longo dos meses")
-    salary = alt.Chart(monthly).encode(
-        x=alt.X("mes:N", sort=month_labels, title=None, axis=alt.Axis(labelAngle=-45, labelOverlap="greedy")),
-        y=alt.Y("admissoes_p50:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True),
-                axis=alt.Axis(tickCount=8, labelOverlap=False)),
-        tooltip=[alt.Tooltip("mes:N", title="Mês"), alt.Tooltip("admissoes_p50:Q", title="Salário típico", format=",.0f")],
-    )
-    valid_months = int(monthly.admissoes_p50.notna().sum())
-    if valid_months == 0:
-        st.info("Nenhum mês do recorte tem salários suficientes para calcular a mediana.")
-    else:
-        if valid_months == 1:
-            salary = salary.mark_point(color=theme.LARANJA, filled=True, size=70)
+    if aggregated:
+        st.subheader("Salário de entrada por estado")
+        por_estado = valid.groupby("geo", as_index=False).agg(
+            lo=("admissoes_p50", "min"), hi=("admissoes_p50", "max"), n=("admissoes_validos", "sum"))
+        por_estado["uf"] = por_estado.geo.str.replace("UF_", "", regex=False)
+        if por_estado.empty:
+            st.info("Nenhum estado com contratações suficientes no período.")
+        elif single:
+            st.caption("Mediana de entrada em cada estado no mês selecionado.")
+            chart(alt.Chart(por_estado).mark_bar(color=theme.LARANJA).encode(
+                x=alt.X("hi:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True)),
+                y=category_axis("uf", alt.SortField("hi", order="descending")),
+                tooltip=[alt.Tooltip("uf:N", title="Estado"), alt.Tooltip("hi:Q", title="Mediana (R$)", format=",.0f"), alt.Tooltip("n:Q", title="Contratações")],
+            ).properties(height=alt.Step(26)))
         else:
-            salary = salary.mark_line(color=theme.LARANJA, point=False)
-        chart(salary.properties(height=330))
-    if row.admissoes_validos >= MIN_N and row.desligamentos_validos >= MIN_N:
-        st.subheader("Quem entra e quem sai")
-        st.write(f"A mediana de entrada é {money_text(row.admissoes_p50)}. A mediana dos desligamentos é {money_text(row.desligamentos_p50)}. São grupos de eventos: não acompanhamos o salário da mesma pessoa.")
+            st.caption("A barra cobre a variação da mediana mês a mês em cada estado. O ponto marca o mês mais alto.")
+            base = alt.Chart(por_estado).encode(y=category_axis("uf", alt.SortField("hi", order="descending")),
+                tooltip=[alt.Tooltip("uf:N", title="Estado"), alt.Tooltip("lo:Q", title="Mês mais baixo (R$)", format=",.0f"), alt.Tooltip("hi:Q", title="Mês mais alto (R$)", format=",.0f"), alt.Tooltip("n:Q", title="Contratações")])
+            rule = base.mark_rule(strokeWidth=7, color=theme.FAIXA_PREENCHIMENTO).encode(x=alt.X("lo:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True)), x2="hi:Q")
+            point = base.mark_point(filled=True, color=theme.LARANJA, size=60).encode(x="hi:Q")
+            chart((rule + point).properties(height=alt.Step(26)))
+    else:
+        st.subheader("Salário de entrada ao longo dos meses")
+        salary = alt.Chart(sub).encode(
+            x=alt.X("mes:N", sort=month_labels, title=None, axis=alt.Axis(labelAngle=-45, labelOverlap="greedy")),
+            y=alt.Y("admissoes_p50:Q", title="Salário mensal (R$)", scale=alt.Scale(zero=True),
+                    axis=alt.Axis(tickCount=8, labelOverlap=False)),
+            tooltip=[alt.Tooltip("mes:N", title="Mês"), alt.Tooltip("admissoes_p50:Q", title="Salário típico", format=",.0f")],
+        )
+        valid_months = int(sub.admissoes_p50.notna().sum())
+        if valid_months == 0:
+            st.info("Nenhum mês do recorte tem salários suficientes para calcular a mediana.")
+        else:
+            salary = salary.mark_point(color=theme.LARANJA, filled=True, size=70) if valid_months == 1 else salary.mark_line(color=theme.LARANJA, point=False)
+            chart(salary.properties(height=330))
+        if single and row is not None and row.admissoes_validos >= MIN_N and row.desligamentos_validos >= MIN_N:
+            st.subheader("Quem entra e quem sai")
+            st.write(f"A mediana de entrada é {money_text(row.admissoes_p50)}. A mediana dos desligamentos é {money_text(row.desligamentos_p50)}. São grupos de eventos: não acompanhamos o salário da mesma pessoa.")
+
     with st.expander("Comparar janeiro a setembro de 2025 e 2026"):
-        comparable = pd.concat([caged_query(package, geo, key, kind, category) for key in ("2025YTD", "2026YTD")])
-        comparable["periodo"] = comparable.periodo.map(labels)
-        st.dataframe(comparable[["periodo", "admissoes", "desligamentos", "admissoes_p50"]].rename(columns={
-            "periodo": "Período", "admissoes": "Contratações", "desligamentos": "Saídas", "admissoes_p50": "Mediana de entrada (R$)",
-        }), hide_index=True)
-        st.caption("Mesmo cargo e local, com nove meses em cada ano.")
-    download("Baixar dados desta tela (CSV)", rows, "salarios_e_vagas.csv")
+        linhas = []
+        for key, lbl in (("2025YTD", "Jan–Set/2025"), ("2026YTD", "Jan–Set/2026")):
+            r = table[table.geo.isin(geos_sel) & table.tipo.eq(kind) & table.categoria.eq(category) & table.periodo.astype(str).eq(key)]
+            vp = r.admissoes_p50.dropna()
+            if aggregated:
+                med = f"{money(vp.min())} a {money(vp.max())}" if not vp.empty else "Indisponível"
+            else:
+                med = money(r.admissoes_p50.iloc[0]) if len(r) else "Indisponível"
+            linhas.append({"Período": lbl, "Contratações": int(r.admissoes.sum()), "Saídas": int(r.desligamentos.sum()), "Mediana de entrada (R$)": med})
+        st.dataframe(pd.DataFrame(linhas), hide_index=True)
+        st.caption("Mesmo cargo e local, com nove meses em cada ano." + (" No nível de região, a mediana é a faixa entre os estados." if aggregated else ""))
+
+    export = sub.copy()
+    export["recorte"] = export.geo.str.replace("UF_", "", regex=False).replace({"BR": "Brasil", "NE": "Nordeste"})
+    export = export[["mes", "recorte", "admissoes", "desligamentos", "admissoes_p10", "admissoes_p50", "admissoes_p90", "admissoes_validos"]].rename(columns={
+        "mes": "Mês", "recorte": "Recorte", "admissoes": "Contratações", "desligamentos": "Saídas",
+        "admissoes_p10": "Salário p10 (R$)", "admissoes_p50": "Mediana (R$)", "admissoes_p90": "Salário p90 (R$)", "admissoes_validos": "Contratações válidas"})
+    download("Baixar dados desta tela (CSV)", export, "salarios_e_vagas.csv")
 
 
 EDUCATION_LABELS = {
@@ -417,16 +578,20 @@ def distribution_chart(frame, field, title):
             present = selected.rotulo.unique()
             order = [label for label in education_order if label in present]
             order.extend(label for label in present if label not in education_order)
-    bars = alt.Chart(selected).mark_bar(color=theme.LARANJA).encode(
-        y=category_axis("rotulo", order),
-        x=alt.X("proporcao:Q", title="% das pessoas", axis=alt.Axis(format="%"), scale=alt.Scale(zero=True)),
-        tooltip=[alt.Tooltip("rotulo:N", title="Categoria"), alt.Tooltip("categoria:N", title="Resposta original"),
-                 alt.Tooltip("n:Q", title="Pessoas"), alt.Tooltip("proporcao:Q", format=".1%", title="% das pessoas")],
-    )
-    if field == "formacao":
-        bars = bars.encode(color=alt.condition(alt.datum.rotulo == "Especialização",
-                                              alt.value(theme.LARANJA), alt.value(theme.NEUTRO_GRAFICO)))
-    chart(bars.properties(height=alt.Step(31)))
+    tooltip = [alt.Tooltip("rotulo:N", title="Categoria"), alt.Tooltip("categoria:N", title="Resposta original"),
+               alt.Tooltip("n:Q", title="Pessoas"), alt.Tooltip("proporcao:Q", format=".1%", title="% das pessoas")]
+    if field == "salario":  # distribuição ordinal -> barras verticais
+        bars = alt.Chart(selected).mark_bar(color=theme.LARANJA).encode(
+            x=alt.X("rotulo:N", sort=order, title=None, axis=alt.Axis(labelAngle=-40)),
+            y=alt.Y("proporcao:Q", title="% das pessoas", axis=alt.Axis(format="%"), scale=alt.Scale(zero=True)),
+            tooltip=tooltip)
+        chart(bars.properties(height=320))
+    else:
+        bars = alt.Chart(selected).mark_bar(color=theme.LARANJA).encode(
+            y=category_axis("rotulo", order),
+            x=alt.X("proporcao:Q", title="% das pessoas", axis=alt.Axis(format="%"), scale=alt.Scale(zero=True)),
+            tooltip=tooltip)
+        chart(bars.properties(height=alt.Step(31)))
     st.caption(f"Com base em {count(selected.denominador.iloc[0])} respostas.")
 
 
@@ -540,12 +705,14 @@ def models(package):
             series = package["regressao_mensal"].melt(id_vars="competencia", value_vars=["observado", "previsto"], var_name="serie", value_name="mediana")
             chart(alt.Chart(series).mark_line(point=True).encode(
                 x=alt.X("competencia:O", title="Mês de teste"), y=alt.Y("mediana:Q", title="Salário mediano (R$)"),
-                color=alt.Color("serie:N", title=None), tooltip=["competencia", "serie", "mediana"]).properties(height=245))
+                color=alt.Color("serie:N", title=None, scale=alt.Scale(domain=["observado", "previsto"], range=[theme.GRAFITE, theme.LARANJA])),
+                tooltip=["competencia", "serie", "mediana"]).properties(height=245))
             residuals = package["regressao_residuos"]
             st.markdown("**Distribuição dos erros**")
             chart(alt.Chart(residuals).mark_bar(color=theme.LARANJA).encode(
-                y=category_axis("faixa", list(residuals.faixa)),
-                x=alt.X("n:Q", title="Admissões"), tooltip=[alt.Tooltip("faixa:N", title="Faixa do resíduo (R$)"), "n"]).properties(height=alt.Step(30)))
+                x=alt.X("faixa:N", sort=list(residuals.faixa), title="Faixa do resíduo (R$)", axis=alt.Axis(labelAngle=-40)),
+                y=alt.Y("n:Q", title="Admissões", scale=alt.Scale(zero=True)),
+                tooltip=[alt.Tooltip("faixa:N", title="Faixa do resíduo (R$)"), "n"]).properties(height=300))
             st.caption("Resíduo = salário observado menos estimativa. Faixas com menos de 30 eventos não são exibidas.")
         download("Baixar dados desta tela (CSV)", table, "estimativa_salario.csv")
         return
@@ -662,20 +829,42 @@ def cesar_school(package):
                 "salario": "expectativa salarial", "experiencia": "experiência em TI",
                 "dificuldade": "principais dores", "facilidade": "acesso à informação"}
 
+    momento_order = ["Estudante sem estágio", "Buscando 1ª vaga", "Estagiário", "Júnior", "Pleno ou acima", "Saiu da área"]
+
     def painel_pesquisa(bloco):
-        itens = bloco["itens"]
+        itens = list(bloco["itens"])
+        if bloco["id"] == "momento":
+            rank = {r: i for i, r in enumerate(momento_order)}
+            itens = sorted(itens, key=lambda it: rank.get(it["rotulo"], 99))
         mx = max((it["n"] for it in itens), default=1) or 1
-        idx_hl = next((i for i, it in enumerate(itens) if it["n"] == mx), 0)
-        linhas = "".join(
-            f'<div class="sbar"><span>{it["rotulo"]}</span><div class="trk">'
-            f'<i class="{"hl" if i == idx_hl else ""}" style="width:{it["n"]/mx*100:.0f}%"></i></div>'
-            f'<strong>{it["n"]}</strong></div>'
-            for i, it in enumerate(itens))
-        nota = f'<div class="chart-note">{bloco["nota"]}</div>' if bloco.get("nota") else ""
-        st.markdown(f'<div class="panel-fig"><div class="ph">'
-                    f'<span class="eyebrow">{eyebrows.get(bloco["id"], "pesquisa")}</span>'
-                    f'<h3>{bloco["titulo"]}</h3></div>'
-                    f'<div class="simple-bars">{linhas}</div>{nota}</div>', unsafe_allow_html=True)
+        eyebrow = eyebrows.get(bloco["id"], "pesquisa")
+        nota = bloco.get("nota")
+        if bloco.get("ordinal"):  # distribuições (salário, experiência, facilidade): barras verticais
+            with st.container(border=True):
+                st.markdown(f'<span class="eyebrow">{eyebrow}</span>'
+                            f'<div style="font-size:21px;font-weight:800;color:{theme.GRAFITE};margin:4px 0 10px;">{bloco["titulo"]}</div>',
+                            unsafe_allow_html=True)
+                frame = pd.DataFrame(itens)
+                bars = alt.Chart(frame).mark_bar().encode(
+                    x=alt.X("rotulo:N", sort=list(frame["rotulo"]), title=None, axis=alt.Axis(labelAngle=0, labelLimit=140)),
+                    y=alt.Y("n:Q", title="Respostas", scale=alt.Scale(zero=True), axis=alt.Axis(tickMinStep=1)),
+                    color=alt.condition(alt.datum.n == mx, alt.value(theme.LARANJA), alt.value(theme.NEUTRO_GRAFICO)),
+                    tooltip=[alt.Tooltip("rotulo:N", title="Resposta"), alt.Tooltip("n:Q", title="Respostas")],
+                ).properties(height=300)
+                chart(bars)
+                if nota:
+                    st.caption(nota.replace("$", "\\$"))
+        else:  # rankings categóricos: barras horizontais; destaca TODOS os empatados no topo
+            linhas = "".join(
+                f'<div class="sbar"><span>{it["rotulo"]}</span><div class="trk">'
+                f'<i class="{"hl" if it["n"] == mx else ""}" style="width:{it["n"]/mx*100:.0f}%"></i></div>'
+                f'<strong>{it["n"]}</strong></div>'
+                for it in itens)
+            nota_html = f'<div class="chart-note">{nota}</div>' if nota else ""
+            st.markdown(f'<div class="panel-fig"><div class="ph">'
+                        f'<span class="eyebrow">{eyebrow}</span>'
+                        f'<h3>{bloco["titulo"]}</h3></div>'
+                        f'<div class="simple-bars">{linhas}</div>{nota_html}</div>', unsafe_allow_html=True)
 
     ordem = ([b for b in data["blocos"] if b["id"] == "infos_painel"]
              + [b for b in data["blocos"] if b["id"] != "infos_painel"])
